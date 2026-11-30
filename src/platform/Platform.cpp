@@ -15,6 +15,13 @@
     #include <unistd.h>
 #endif
 
+// The window backend off Windows. Selected by the build rather than by
+// platform alone: SDL2 is optional, and without it there is simply no window.
+#if !defined(_WIN32) && defined(NEXUS_SDL2_ENABLED)
+    #define NEXUS_WINDOW_BACKEND_SDL 1
+    #include <SDL.h>
+#endif
+
 namespace Nexus {
 
 // Most of this class was previously declared but never defined, so any call to
@@ -252,13 +259,68 @@ bool EnsureWindowClass() {
     return true;
 }
 
-#endif // _WIN32
+#elif defined(NEXUS_WINDOW_BACKEND_SDL)
+
+/// Live windows from CreateGameWindow. SDL's video subsystem is brought up
+/// with the first and torn down after the last, mirroring the Win32 window
+/// class above, so an Initialize/Shutdown cycle leaves SDL as it found it.
+int g_windowCount = 0;
+bool g_videoInitialised = false;
+
+/// The window events are attributed to when the hook is called. The engine
+/// has one window; tracking the most recent keeps the hook's first argument
+/// meaningful without a lookup per event.
+SDL_Window* g_primaryWindow = nullptr;
+
+/// Wheel notches seen by the latest ProcessMessages(); see
+/// Platform::GetMouseWheelDeltaThisFrame.
+int g_wheelDelta = 0;
+
+// A WindowHandle off Windows is an SDL_Window* under another name. These two
+// casts are the whole of that arrangement; nothing outside this file performs
+// them.
+SDL_Window* ToSDLWindow(WindowHandle handle) {
+    return reinterpret_cast<SDL_Window*>(handle);
+}
+
+WindowHandle ToWindowHandle(SDL_Window* window) {
+    return reinterpret_cast<WindowHandle>(window);
+}
+
+#endif // window backend
 
 } // namespace
 
 void Platform::SetWindowMessageHook(WindowMessageHook hook) {
     g_messageHook = hook;
 }
+
+bool Platform::HasWindowBackend() {
+#if defined(_WIN32) || defined(NEXUS_WINDOW_BACKEND_SDL)
+    return true;
+#else
+    return false;
+#endif
+}
+
+#if !defined(_WIN32)
+SDL_Window* Platform::GetSDLWindow(WindowHandle window) {
+#if defined(NEXUS_WINDOW_BACKEND_SDL)
+    return ToSDLWindow(window);
+#else
+    (void)window;
+    return nullptr;
+#endif
+}
+
+int Platform::GetMouseWheelDeltaThisFrame() {
+#if defined(NEXUS_WINDOW_BACKEND_SDL)
+    return g_wheelDelta;
+#else
+    return 0;
+#endif
+}
+#endif
 
 WindowHandle Platform::CreateGameWindow(const std::string& title, int width, int height) {
     if (width <= 0 || height <= 0) {
@@ -309,13 +371,58 @@ WindowHandle Platform::CreateGameWindow(const std::string& title, int width, int
     UpdateWindow(hwnd);
     return hwnd;
 
+#elif defined(NEXUS_WINDOW_BACKEND_SDL)
+    if (!g_videoInitialised) {
+        if (SDL_InitSubSystem(SDL_INIT_VIDEO) != 0) {
+            // The usual cause on Linux is no display server: no $DISPLAY or
+            // $WAYLAND_DISPLAY. Running under xvfb-run supplies one.
+            Logger::Error("SDL video initialisation failed: " + std::string(SDL_GetError()));
+            return nullptr;
+        }
+        g_videoInitialised = true;
+    }
+
+    // The pixel format and context version must be requested before the
+    // window exists, because SDL chooses the window's visual from them - which
+    // is why this lives here and not in the renderer. 3.3 core is the floor
+    // the OpenGL renderer and ImGui's OpenGL3 backend both need, and the
+    // forward-compatible flag is what macOS requires to grant a core context.
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_FLAGS, SDL_GL_CONTEXT_FORWARD_COMPATIBLE_FLAG);
+    SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
+    SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
+    SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 8);
+
+    // SDL sizes the window by its client area already, so unlike the Win32
+    // path there is no frame adjustment to make.
+    SDL_Window* window = SDL_CreateWindow(
+        title.c_str(),
+        SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
+        width, height,
+        SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI);
+
+    if (window == nullptr) {
+        Logger::Error("Failed to create window '" + title + "': " + std::string(SDL_GetError()));
+        if (g_windowCount == 0) {
+            SDL_QuitSubSystem(SDL_INIT_VIDEO);
+            g_videoInitialised = false;
+        }
+        return nullptr;
+    }
+
+    ++g_windowCount;
+    g_primaryWindow = window;
+    return ToWindowHandle(window);
+
 #else
-    // There is no cross-platform windowing backend wired up yet. Reporting
-    // failure clearly beats handing back a placeholder handle that the
-    // renderer would only fail on later, further from the cause.
+    // Neither Win32 nor SDL2 is available, so there is no window to make.
+    // Reporting failure clearly beats handing back a placeholder handle that
+    // the renderer would only fail on later, further from the cause.
     (void)title;
-    Logger::Error("Platform::CreateGameWindow is not implemented on " + GetPlatformName() +
-                  " - no windowing backend is compiled in");
+    Logger::Error("Platform::CreateGameWindow: no window backend on " + GetPlatformName() +
+                  " - rebuild with SDL2 available to get a window");
     return nullptr;
 #endif
 }
@@ -338,6 +445,21 @@ void Platform::DestroyGameWindow(WindowHandle window) {
         UnregisterClassA(kWindowClassName, GetModuleHandleA(nullptr));
         g_classRegistered = false;
     }
+#elif defined(NEXUS_WINDOW_BACKEND_SDL)
+    SDL_Window* sdlWindow = ToSDLWindow(window);
+    if (sdlWindow == g_primaryWindow) {
+        g_primaryWindow = nullptr;
+    }
+    SDL_DestroyWindow(sdlWindow);
+
+    if (g_windowCount > 0) {
+        --g_windowCount;
+    }
+
+    if (g_windowCount == 0 && g_videoInitialised) {
+        SDL_QuitSubSystem(SDL_INIT_VIDEO);
+        g_videoInitialised = false;
+    }
 #endif
 }
 
@@ -355,6 +477,56 @@ bool Platform::ProcessMessages() {
         DispatchMessage(&msg);
     }
     return true;
+#elif defined(NEXUS_WINDOW_BACKEND_SDL)
+    g_wheelDelta = 0;
+
+    if (!g_videoInitialised) {
+        // No window has been created, so there is no queue to drain - and no
+        // reason to stop a host loop that runs without one.
+        return true;
+    }
+
+    bool keepRunning = true;
+    SDL_Event event;
+
+    // Drain the whole queue even after a quit request, so nothing stale is
+    // left to be delivered to whatever polls SDL next.
+    while (SDL_PollEvent(&event)) {
+        if (g_messageHook) {
+            g_messageHook(ToWindowHandle(g_primaryWindow),
+                          static_cast<unsigned int>(event.type),
+                          0,
+                          reinterpret_cast<std::intptr_t>(&event));
+        }
+
+        switch (event.type) {
+            case SDL_QUIT:
+                // Also what SDL delivers for SIGINT/SIGTERM, so Ctrl+C in the
+                // launching terminal shuts the engine down cleanly.
+                keepRunning = false;
+                break;
+
+            case SDL_WINDOWEVENT:
+                if (event.window.event == SDL_WINDOWEVENT_CLOSE) {
+                    keepRunning = false;
+                }
+                break;
+
+            case SDL_MOUSEWHEEL: {
+                int notches = event.wheel.y;
+                if (event.wheel.direction == SDL_MOUSEWHEEL_FLIPPED) {
+                    notches = -notches;   // "natural scrolling": report intent
+                }
+                g_wheelDelta += notches;
+                break;
+            }
+
+            default:
+                break;
+        }
+    }
+
+    return keepRunning;
 #else
     // No window means no message queue to drain; report "keep running" so a
     // headless host loop is not terminated by the absence of a window.

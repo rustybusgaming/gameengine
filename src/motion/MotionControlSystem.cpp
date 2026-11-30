@@ -971,7 +971,7 @@ void MotionControlSystem::ApplySkeletalConstraints() {
     }
 }
 
-void MotionControlSystem::AttemptTrackingRecovery() {
+bool MotionControlSystem::AttemptTrackingRecovery() {
     Logger::Warning("Attempting to recover tracking system...");
     
     // Reset tracking failures counter
@@ -995,6 +995,10 @@ void MotionControlSystem::AttemptTrackingRecovery() {
         // In a real implementation, this would use a timer or thread
         Logger::Info("Will attempt to re-enable tracking automatically after delay");
     }
+
+    // The header has always declared this as returning bool; the definition
+    // said void, which MSVC rejects as a redefinition.
+    return success;
 }
 
 void MotionControlSystem::AttemptSystemRecovery() {

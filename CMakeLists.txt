@@ -219,6 +219,76 @@ if(NOT SDL2_FOUND)
     message(WARNING "Run setup_dependencies.bat (Windows) or setup_dependencies.sh (Linux/macOS)")
 endif()
 
+# ---------------------------------------------------------------------------
+# One SDL2 target, however SDL2 was found.
+#
+# The search above can succeed several ways - a vendored copy, SDL's Windows
+# development package, a package config, or bare variables - and they
+# disagree on what they set. Engine code includes <SDL.h>, SDL's documented
+# style, which needs SDL's own header directory on the path: .../include/SDL2
+# for a package install, or .../include in the flat layout of the Windows
+# development package that CI downloads. <SDL2/SDL.h> resolved on Linux only
+# because /usr/include is searched by default; it fails on that Windows
+# layout. Nexus::SDL2 carries SDL's header directory and its parent, so either
+# spelling works wherever SDL came from.
+# ---------------------------------------------------------------------------
+if(SDL2_FOUND AND NOT TARGET Nexus::SDL2)
+    add_library(Nexus::SDL2 INTERFACE IMPORTED)
+
+    if(TARGET SDL2::SDL2)
+        target_link_libraries(Nexus::SDL2 INTERFACE SDL2::SDL2)
+    elseif(SDL2_LIBRARIES)
+        target_link_libraries(Nexus::SDL2 INTERFACE ${SDL2_LIBRARIES})
+    endif()
+
+    set(NEXUS_SDL2_INCLUDE_DIRS)
+    foreach(dir IN LISTS SDL2_INCLUDE_DIRS SDL2_INCLUDE_DIR)
+        if(dir)
+            list(APPEND NEXUS_SDL2_INCLUDE_DIRS "${dir}")
+            # Whichever of the pair was given, add the other.
+            get_filename_component(dir_name "${dir}" NAME)
+            if(dir_name STREQUAL "SDL2")
+                get_filename_component(dir_parent "${dir}" DIRECTORY)
+                list(APPEND NEXUS_SDL2_INCLUDE_DIRS "${dir_parent}")
+            elseif(EXISTS "${dir}/SDL2")
+                list(APPEND NEXUS_SDL2_INCLUDE_DIRS "${dir}/SDL2")
+            endif()
+        endif()
+    endforeach()
+    if(NEXUS_SDL2_INCLUDE_DIRS)
+        list(REMOVE_DUPLICATES NEXUS_SDL2_INCLUDE_DIRS)
+        target_include_directories(Nexus::SDL2 INTERFACE ${NEXUS_SDL2_INCLUDE_DIRS})
+    endif()
+endif()
+
+# ---------------------------------------------------------------------------
+# Portable runtime
+#
+# Off Windows, the engine runs on an SDL2 window with an OpenGL 3.3 renderer
+# and ImGui's SDL2/OpenGL3 backends. That needs SDL2 and the vendored ImGui;
+# without them the core library and tests still build, but there is no engine
+# executable. See src/CMakeLists.txt for the sources this selects.
+# ---------------------------------------------------------------------------
+if(NOT WIN32 AND SDL2_FOUND AND TARGET NexusImGui)
+    set(NEXUS_PORTABLE_RUNTIME ON)
+
+    # ImGui's platform and renderer backends for this runtime. The OpenGL3
+    # backend carries its own GL loader, so neither it nor the engine links
+    # libGL: both resolve GL entry points at runtime.
+    target_sources(NexusImGui PRIVATE
+        "${THIRD_PARTY_DIR}/imgui/backends/imgui_impl_sdl2.cpp"
+        "${THIRD_PARTY_DIR}/imgui/backends/imgui_impl_opengl3.cpp"
+    )
+    target_link_libraries(NexusImGui PUBLIC Nexus::SDL2 ${CMAKE_DL_LIBS})
+
+    message(STATUS "Portable runtime: SDL2 window, OpenGL 3.3 renderer, ImGui SDL2/OpenGL3")
+else()
+    set(NEXUS_PORTABLE_RUNTIME OFF)
+    if(NOT WIN32)
+        message(STATUS "Portable runtime: OFF (needs SDL2 and ImGui) - no engine executable")
+    endif()
+endif()
+
 if(ENABLE_VULKAN)
     # Check thirdparty folder first
     set(VULKAN_SEARCH_PATHS
@@ -569,6 +639,9 @@ message(STATUS "FMOD Audio: ${NEXUS_FMOD_ENABLED}")
 message(STATUS "Assimp: ${NEXUS_ASSIMP_ENABLED}")
 message(STATUS "ImGui: ${NEXUS_IMGUI_ENABLED}")
 message(STATUS "SDL2: ${NEXUS_SDL2_ENABLED}")
+if(NOT WIN32)
+    message(STATUS "Portable runtime: ${NEXUS_PORTABLE_RUNTIME}")
+endif()
 message(STATUS "Graphics APIs:")
 message(STATUS "  Vulkan: ${NEXUS_VULKAN_ENABLED}")
 message(STATUS "  OpenGL: ${NEXUS_OPENGL_ENABLED}")

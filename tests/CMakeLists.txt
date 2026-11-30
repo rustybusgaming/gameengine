@@ -190,18 +190,23 @@ if(NEXUS_TEST_HEADER_SELF_CONTAINMENT AND NEXUS_PUBLIC_HEADERS)
 endif()
 
 # ---------------------------------------------------------------------------
-# Engine core compilation off Windows
+# Engine core compilation without a runtime
 #
-# These translation units are portable source - they no longer touch the Win32
-# API - but they call into subsystems (GraphicsDevice, InputManager, ...) whose
-# implementations are still Direct3D 11 only, so they cannot be *linked* off
-# Windows and are excluded from NexusCore there (see src/CMakeLists.txt).
+# Engine.cpp and its dependants are portable source, but they call into a
+# runtime - Direct3D 11 on Windows, or the SDL2/OpenGL portable runtime - and
+# so can only be linked where one exists (see src/CMakeLists.txt). On a
+# non-Windows build without SDL2 there is neither, and they are left out of
+# NexusCore.
 #
-# Compiling them anyway is what stops them drifting back into Windows-only
-# code unnoticed: on Windows they are built as part of NexusCore, and here they
-# are built and simply never linked.
+# Compiling them anyway is what stops them drifting into code that only
+# builds with one runtime. Where a runtime exists they are part of NexusCore
+# and the engine executable, which covers them already.
+#
+# This target used to be created whenever the platform was not Windows. On
+# macOS, where CI has SDL2, that compiled main.cpp with SDL enabled but
+# without SDL's include path, and failed.
 # ---------------------------------------------------------------------------
-if(NOT WIN32)
+if(NOT WIN32 AND NOT NEXUS_PORTABLE_RUNTIME)
     add_library(NexusEngineCoreCompileCheck STATIC
         ${CMAKE_SOURCE_DIR}/src/core/Engine.cpp
         ${CMAKE_SOURCE_DIR}/src/core/EngineErrorRecovery.cpp
@@ -223,5 +228,68 @@ if(NOT WIN32)
 
     if(NOT MSVC)
         target_compile_options(NexusEngineCoreCompileCheck PRIVATE -Wall -Wextra)
+    endif()
+endif()
+
+# ---------------------------------------------------------------------------
+# Engine smoke test
+#
+# Runs the real NexusEngine executable - window, renderer, UI, physics, the
+# lot - for a fixed number of frames and saves the last one, then checks that
+# frame actually shows the demo scene. Exit codes alone cannot tell a working
+# renderer from one that clears the screen and draws nothing.
+#
+# It needs a display. Under CI that is Xvfb via xvfb-run, with Mesa's software
+# rasteriser providing OpenGL; on a desktop it uses the session's display.
+# With neither, the test is skipped at configure time rather than failing.
+# ---------------------------------------------------------------------------
+if(NEXUS_PORTABLE_RUNTIME AND TARGET NexusEngine)
+    find_program(NEXUS_XVFB_RUN xvfb-run)
+
+    set(NEXUS_SMOKE_CAN_RUN TRUE)
+    set(NEXUS_SMOKE_LAUNCHER)
+    if(NEXUS_XVFB_RUN)
+        set(NEXUS_SMOKE_LAUNCHER "${NEXUS_XVFB_RUN}" -a -s "-screen 0 1280x720x24")
+    elseif(NOT DEFINED ENV{DISPLAY} AND NOT DEFINED ENV{WAYLAND_DISPLAY})
+        set(NEXUS_SMOKE_CAN_RUN FALSE)
+        message(STATUS "Engine smoke test skipped: no display, and xvfb-run was not found")
+    endif()
+
+    if(NEXUS_SMOKE_CAN_RUN)
+        set(NEXUS_SMOKE_DIR "${CMAKE_CURRENT_BINARY_DIR}/smoke")
+        set(NEXUS_SMOKE_FRAME "${NEXUS_SMOKE_DIR}/engine_smoke.png")
+        file(MAKE_DIRECTORY "${NEXUS_SMOKE_DIR}")
+
+        add_test(NAME NexusEngineSmoke
+            COMMAND ${NEXUS_SMOKE_LAUNCHER}
+                    $<TARGET_FILE:NexusEngine> --frames 120 --screenshot "${NEXUS_SMOKE_FRAME}"
+            WORKING_DIRECTORY "${NEXUS_SMOKE_DIR}"
+        )
+        set_tests_properties(NexusEngineSmoke PROPERTIES
+            TIMEOUT 180
+            FIXTURES_SETUP NexusEngineFrame
+            LABELS smoke
+        )
+
+        add_executable(NexusScreenshotCheck ScreenshotCheck.cpp)
+        target_include_directories(NexusScreenshotCheck PRIVATE ${NEXUS_TEST_INCLUDE_DIRS})
+        set_target_properties(NexusScreenshotCheck PROPERTIES
+            CXX_STANDARD 17
+            CXX_STANDARD_REQUIRED ON
+            CXX_EXTENSIONS OFF
+            RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin/tests
+        )
+        if(NOT MSVC)
+            target_compile_options(NexusScreenshotCheck PRIVATE -Wall -Wextra)
+        endif()
+
+        add_test(NAME NexusEngineFrameCheck
+            COMMAND NexusScreenshotCheck "${NEXUS_SMOKE_FRAME}")
+        set_tests_properties(NexusEngineFrameCheck PROPERTIES
+            FIXTURES_REQUIRED NexusEngineFrame
+            LABELS smoke
+        )
+
+        message(STATUS "Engine smoke test enabled (${NEXUS_SMOKE_FRAME})")
     endif()
 endif()

@@ -454,6 +454,53 @@ NEXUS_TEST(PlatformMemoryUsageIsAPercentageOrUnknown) {
     CHECK(percent == -1 || (percent >= 0 && percent <= 100));
 }
 
+// --- Window management -------------------------------------------------------
+//
+// These cover the paths that need no display, so they run on every CI runner.
+// Window creation itself is exercised by the engine smoke test, which runs the
+// real executable where a display (or Xvfb) is available.
+
+NEXUS_TEST(PlatformReportsWhetherItHasAWindowBackend) {
+    // This test binary compiles Platform.cpp without SDL, so off Windows there
+    // is no backend - and the platform must say so rather than claim one.
+#if defined(_WIN32)
+    CHECK(Platform::HasWindowBackend());
+#else
+    CHECK(!Platform::HasWindowBackend());
+#endif
+}
+
+NEXUS_TEST(PlatformRejectsANonPositiveWindowSize) {
+    // Validated before any backend is touched, on every platform.
+    CHECK(Platform::CreateGameWindow("bad", 0, 600) == nullptr);
+    CHECK(Platform::CreateGameWindow("bad", 800, -1) == nullptr);
+}
+
+NEXUS_TEST(PlatformWithoutAWindowBackendCreatesNoWindow) {
+#if !defined(_WIN32)
+    // A placeholder handle would only fail later, in the renderer, further
+    // from the cause.
+    CHECK(Platform::CreateGameWindow("none", 800, 600) == nullptr);
+    CHECK(Platform::GetSDLWindow(nullptr) == nullptr);
+    CHECK_EQ(Platform::GetMouseWheelDeltaThisFrame(), 0);
+#endif
+}
+
+NEXUS_TEST(PlatformMessagePumpKeepsRunningWithNoWindow) {
+    // A host loop with no window must not be told to quit by the absence of
+    // a message queue.
+    CHECK(Platform::ProcessMessages());
+}
+
+NEXUS_TEST(PlatformAcceptsAndClearsAMessageHook) {
+    Platform::SetWindowMessageHook([](WindowHandle, unsigned int, std::uintptr_t, std::intptr_t) {
+        return false;
+    });
+    CHECK(Platform::ProcessMessages());
+    Platform::SetWindowMessageHook(nullptr);
+    CHECK(Platform::ProcessMessages());
+}
+
 } // namespace
 
 int main() {
@@ -498,6 +545,11 @@ int main() {
     RUN_TEST(PlatformSleepOfZeroReturnsImmediately);
     RUN_TEST(PlatformFileExistsDistinguishesPresentFromAbsent);
     RUN_TEST(PlatformMemoryUsageIsAPercentageOrUnknown);
+    RUN_TEST(PlatformReportsWhetherItHasAWindowBackend);
+    RUN_TEST(PlatformRejectsANonPositiveWindowSize);
+    RUN_TEST(PlatformWithoutAWindowBackendCreatesNoWindow);
+    RUN_TEST(PlatformMessagePumpKeepsRunningWithNoWindow);
+    RUN_TEST(PlatformAcceptsAndClearsAMessageHook);
 
     return NexusTest::Summarize("CoreTests");
 }

@@ -190,7 +190,16 @@ void GraphicsDevice::BeginFrame() {
         Logger::Info("GraphicsDevice::BeginFrame() - First call");
         firstBegin = false;
     }
-    // Nothing needed for basic implementation
+
+    // Nothing cleared the back buffer between frames, so each frame was drawn
+    // over whatever the last one left behind. Rebinding the targets first is
+    // the standard pattern and costs nothing; it also keeps this correct if
+    // the swap chain ever moves to a flip-model swap effect, which unbinds
+    // them on every Present.
+    if (context_ && renderTargetView_) {
+        context_->OMSetRenderTargets(1, &renderTargetView_, depthStencilView_);
+        Clear(DirectX::XMFLOAT4(0.10f, 0.12f, 0.16f, 1.0f));   // matches the OpenGL backend
+    }
 }
 
 void GraphicsDevice::EndFrame() {
@@ -932,6 +941,13 @@ void GraphicsDevice::RenderMesh(const Mesh& mesh, const Shader& shader) {
     // 4. Draw
     
     // For now, just a placeholder
+}
+
+bool GraphicsDevice::SaveScreenshot(const std::string& path) {
+    // Reading the back buffer needs a staging texture and a format conversion
+    // this backend does not have yet. Engine treats false as "no screenshot".
+    Logger::Warning("SaveScreenshot is not supported by the Direct3D 11 backend: " + path);
+    return false;
 }
 
 } // namespace Nexus

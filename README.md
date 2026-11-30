@@ -91,15 +91,26 @@
 - **Windows SDK 10.0.26100.0+**
 - **Python 3.9+** (optional, for scripting)
 
-**Linux / macOS** (core library, tools and tests)
+**Linux / macOS** (full engine on SDL2 + OpenGL 3.3; no audio or motion control yet)
 
 - A C++17 compiler (GCC 9+, Clang 10+)
 - **CMake 3.16+**
-- `libsdl2-dev` and `libvulkan-dev` for the Vulkan backend (optional)
+- **SDL2** (`libsdl2-dev`, or `brew install sdl2`) — needed for the engine
+  executable; without it the core library, tools and tests still build
+- `libvulkan-dev` for the Vulkan RHI backend (optional)
 
-Every third-party dependency is optional — a missing one disables its feature
-with a message rather than failing the build. See
-**[docs/PORTABILITY.md](docs/PORTABILITY.md)** for what builds where and why.
+```bash
+cmake -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel
+./build/bin/NexusEngine
+```
+
+No display? `xvfb-run -a ./build/bin/NexusEngine --frames 120 --screenshot frame.png`
+renders headless and saves the last frame.
+
+Every third-party dependency other than SDL2 is optional — a missing one
+disables its feature with a message rather than failing the build. See
+**[docs/PORTABILITY.md](docs/PORTABILITY.md)** for exactly what runs where.
 
 ### Installation
 
@@ -286,7 +297,7 @@ Interested in supporting Nexus Engine? We're seeking funding to accelerate devel
 
 - **Lines of Code**: 50,000+
 - **Dependencies**: 10+ integrated libraries
-- **Platforms**: Windows (full engine); Linux and macOS (core library, tools and tests)
+- **Platforms**: Windows (Direct3D 11); Linux and macOS (SDL2 + OpenGL 3.3, no audio yet)
 - **Community**: Growing active developer base
 - **Development**: Active since 2026
 

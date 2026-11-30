@@ -2,9 +2,10 @@
 
 #include <d3d11.h>
 #include <DirectXMath.h>
-#include <memory>
-#include <vector>
 #include <map>
+#include <memory>
+#include <string>
+#include <vector>
 
 using namespace DirectX;
 

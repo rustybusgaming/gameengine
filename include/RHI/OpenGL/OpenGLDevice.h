@@ -10,7 +10,7 @@
 #ifdef NEXUS_OPENGL_ENABLED
 
 #include "../RHIDevice.h"
-#include <SDL2/SDL.h>
+#include <SDL.h>
 #include <vector>
 
 // Forward declare OpenGL types to avoid including GL headers here

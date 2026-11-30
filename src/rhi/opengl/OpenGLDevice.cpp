@@ -5,7 +5,7 @@
 #include "RHI/OpenGL/OpenGLCommandBuffer.h"
 #include "Logger.h"
 
-#include <SDL2/SDL.h>
+#include <SDL.h>
 #include <glad/glad.h> // Using GLAD for OpenGL function loading
 
 namespace Nexus {

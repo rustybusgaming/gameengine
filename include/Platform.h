@@ -89,6 +89,11 @@
     // they still do not interchange with each other.
     typedef HWND WindowHandle;
     typedef HINSTANCE InstanceHandle;
+
+    // Off Windows a WindowHandle is an SDL window (see Platform::GetSDLWindow).
+    // Forward-declared so this header does not drag SDL into every engine TU;
+    // it matches SDL's own `typedef struct SDL_Window SDL_Window`.
+    struct SDL_Window;
 #endif
 
 // Standard library includes
@@ -134,13 +139,37 @@ public:
     /// Signature of a native-message observer: returns true if it consumed the
     /// message. Parameters are the native message triple, widened to integer
     /// types so this declaration needs no Win32 message types.
+    ///
+    /// What the triple holds depends on the window backend:
+    /// - Win32: the window procedure's (message, wParam, lParam), unchanged.
+    ///   Returning true stops the message reaching the default handler.
+    /// - SDL:   message is the SDL_Event's type, wParam is 0, and lParam is a
+    ///   `const SDL_Event*` valid for the duration of the call. The return
+    ///   value is ignored: quit and window-close events are always acted on,
+    ///   so a UI that claims every event cannot make the window unclosable.
     using WindowMessageHook = bool (*)(WindowHandle window, unsigned int message,
                                        std::uintptr_t wParam, std::intptr_t lParam);
 
     /// Installs a hook that gets first look at every native window message.
-    /// The UI layer uses this to feed ImGui's Win32 backend. Pass nullptr to
-    /// remove it. No-op where there is no native message queue.
+    /// The UI layer uses this to feed ImGui's platform backend. Pass nullptr
+    /// to remove it. No-op where there is no native message queue.
     static void SetWindowMessageHook(WindowMessageHook hook);
+
+    /// True when this build has a window backend for the current platform:
+    /// Win32 on Windows, SDL2 elsewhere when the engine was built with it.
+    static bool HasWindowBackend();
+
+#if !defined(_WIN32)
+    /// The SDL window behind a WindowHandle from CreateGameWindow, or nullptr.
+    /// This is the one place that knows a WindowHandle is an SDL window in
+    /// disguise; nothing else should cast one.
+    static SDL_Window* GetSDLWindow(WindowHandle window);
+
+    /// Mouse-wheel movement, in notches, seen by the most recent
+    /// ProcessMessages() call. SDL reports the wheel only as events, so the
+    /// pump records it for InputManager, which polls.
+    static int GetMouseWheelDeltaThisFrame();
+#endif
     
     // Timing
     static double GetTime();

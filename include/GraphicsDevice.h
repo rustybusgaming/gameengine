@@ -13,7 +13,19 @@ class Camera;
 class Light;
 
 /**
- * DirectX 11 Graphics Device implementation
+ * The engine's renderer.
+ *
+ * Two implementations share this declaration:
+ * - Windows: Direct3D 11 (src/graphics/GraphicsDevice.cpp).
+ * - Elsewhere: OpenGL 3.3 core through an SDL2 window
+ *   (src/graphics/GraphicsDevice_OpenGL.cpp). It implements the frame,
+ *   camera and primitive-drawing calls the engine makes; the Direct3D
+ *   resource loaders (which return ID3D11Texture2D*) and the post-processing
+ *   passes are not provided there, so calling one is a link error rather than
+ *   a silent no-op.
+ *
+ * Off Windows GetDevice() and GetContext() return nullptr: there is no
+ * Direct3D device, and subsystems that take one accept null.
  */
 class GraphicsDevice {
 public:
@@ -73,49 +85,67 @@ public:
     // High-level rendering
     void RenderMesh(const Mesh& mesh, const Shader& shader);
 
+    /// Writes the frame currently being drawn to a PNG. Call after the last
+    /// draw of a frame and before Present(). Returns false where the backend
+    /// cannot read its back buffer.
+    bool SaveScreenshot(const std::string& path);
+
+#if !defined(_WIN32)
+    /// The SDL_GLContext the renderer draws with, for the UI layer's OpenGL
+    /// backend. nullptr before Initialize().
+    void* GetNativeContext() const;
+#endif
+
 private:
     // DirectX 11 objects
-    ID3D11Device* device_;
-    ID3D11DeviceContext* context_;
-    IDXGISwapChain* swapChain_;
-    ID3D11RenderTargetView* renderTargetView_;
-    ID3D11DepthStencilView* depthStencilView_;
+    ID3D11Device* device_ = nullptr;
+    ID3D11DeviceContext* context_ = nullptr;
+    IDXGISwapChain* swapChain_ = nullptr;
+    ID3D11RenderTargetView* renderTargetView_ = nullptr;
+    ID3D11DepthStencilView* depthStencilView_ = nullptr;
 
     // Window and display properties
-    int width_;
-    int height_;
-    bool fullscreen_;
+    int width_ = 0;
+    int height_ = 0;
+    bool fullscreen_ = false;
 
     // Feature flags
-    bool bloomEnabled_;
-    bool heatHazeEnabled_;
-    bool shadowsEnabled_;
-    float bloomThreshold_;
-    float bloomIntensity_;
-    int shadowMapSize_;
+    bool bloomEnabled_ = false;
+    bool heatHazeEnabled_ = false;
+    bool shadowsEnabled_ = false;
+    float bloomThreshold_ = 0.0f;
+    float bloomIntensity_ = 0.0f;
+    int shadowMapSize_ = 0;
 
     // Render target resources
-    ID3D11Texture2D* bloomTexture_;
-    ID3D11RenderTargetView* bloomRenderTarget_;
-    ID3D11Texture2D* heatHazeTexture_;
-    ID3D11RenderTargetView* heatHazeRenderTarget_;
-    ID3D11Texture2D* shadowMap_;
-    ID3D11DepthStencilView* shadowMapDepth_;
+    ID3D11Texture2D* bloomTexture_ = nullptr;
+    ID3D11RenderTargetView* bloomRenderTarget_ = nullptr;
+    ID3D11Texture2D* heatHazeTexture_ = nullptr;
+    ID3D11RenderTargetView* heatHazeRenderTarget_ = nullptr;
+    ID3D11Texture2D* shadowMap_ = nullptr;
+    ID3D11DepthStencilView* shadowMapDepth_ = nullptr;
 
     // Primitive rendering resources
-    ID3D11Buffer* boxVertexBuffer_;
-    ID3D11Buffer* boxIndexBuffer_;
-    ID3D11Buffer* sphereVertexBuffer_;
-    ID3D11Buffer* sphereIndexBuffer_;
-    ID3D11Buffer* constantBuffer_;
-    ID3D11VertexShader* basicVertexShader_;
-    ID3D11PixelShader* basicPixelShader_;
-    ID3D11InputLayout* basicInputLayout_;
-    int sphereIndexCount_;
+    ID3D11Buffer* boxVertexBuffer_ = nullptr;
+    ID3D11Buffer* boxIndexBuffer_ = nullptr;
+    ID3D11Buffer* sphereVertexBuffer_ = nullptr;
+    ID3D11Buffer* sphereIndexBuffer_ = nullptr;
+    ID3D11Buffer* constantBuffer_ = nullptr;
+    ID3D11VertexShader* basicVertexShader_ = nullptr;
+    ID3D11PixelShader* basicPixelShader_ = nullptr;
+    ID3D11InputLayout* basicInputLayout_ = nullptr;
+    int sphereIndexCount_ = 0;
 
     // Camera matrices
     DirectX::XMFLOAT4X4 viewMatrix_;
     DirectX::XMFLOAT4X4 projectionMatrix_;
+
+#if !defined(_WIN32)
+    // OpenGL backend state. Held behind a pointer so this header needs no GL
+    // or SDL types; defined in GraphicsDevice_OpenGL.cpp.
+    struct OpenGLState;
+    std::unique_ptr<OpenGLState> gl_;
+#endif
 
     // Helper functions
     void CreateBoxGeometry();

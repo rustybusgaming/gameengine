@@ -126,7 +126,12 @@ jobs:
           libxrandr-dev \
           libxinerama-dev \
           libxcursor-dev \
-          libxi-dev
+          libxi-dev \
+          xvfb \
+          libgl1-mesa-dri
+        # xvfb and Mesa's software rasteriser (llvmpipe, in libgl1-mesa-dri)
+        # give the engine smoke test a display and OpenGL on a runner with
+        # neither. CTest finds xvfb-run itself.
 
     - name: Setup Dependencies
       run: |
@@ -176,6 +181,13 @@ jobs:
           find build -type f -name "*.a" -print
           exit 1
         fi
+        # With SDL2 installed above, Linux builds the engine executable too.
+        if [ -x build/bin/NexusEngine ]; then
+          echo "OK: NexusEngine executable produced"
+        else
+          echo "FAIL: build/bin/NexusEngine was not produced"
+          exit 1
+        fi
 
     - name: Upload Artifacts
       uses: actions/upload-artifact@v4
@@ -184,6 +196,16 @@ jobs:
         path: |
           build/bin/
           build/lib/
+        if-no-files-found: warn
+
+    # The frame the engine smoke test rendered, so a PR shows what the engine
+    # actually drew. Uploaded even when tests fail: that is when it matters.
+    - name: Upload Smoke Test Frame
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: engine-smoke-frame-linux
+        path: build/tests/smoke/engine_smoke.png
         if-no-files-found: warn
 
   build-macos:

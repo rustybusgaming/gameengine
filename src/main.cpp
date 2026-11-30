@@ -15,8 +15,9 @@
 // included unconditionally, so the engine executable could not be built at all
 // without it - even for backends that never use SDL.
 #ifdef NEXUS_SDL2_ENABLED
-    #include <SDL2/SDL.h>
+    #include <SDL.h>
 #endif
+#include <cstdint>
 #include <iostream>
 #include <string>
 #include <vector>
@@ -127,11 +128,14 @@ namespace {
         std::cout << "    --vsync <on|off>        Enable/disable VSync\n";
         std::cout << "    --import-unity PATH     Import Unity project\n";
         std::cout << "    --import-unreal PATH    Import Unreal project\n";
-        std::cout << "    --import-source PATH    Import Source Engine content\n\n";
+        std::cout << "    --import-source PATH    Import Source Engine content\n";
+        std::cout << "    --frames N              Exit after N frames (for automated runs)\n";
+        std::cout << "    --screenshot FILE.png   Save the last frame; needs --frames\n\n";
         std::cout << "  Examples:\n";
         std::cout << "    " << programName << " demo.py\n";
         std::cout << "    " << programName << " --api vulkan --fullscreen\n";
         std::cout << "    " << programName << " --resolution 1920x1080 --vsync off\n";
+        std::cout << "    " << programName << " --frames 120 --screenshot frame.png\n";
         std::cout << "    " << programName << " --import-unity \"C:/UnityProjects/MyGame\"\n\n";
     }
 
@@ -196,6 +200,8 @@ namespace {
         bool vsync = true;
         int windowWidth = 1280;
         int windowHeight = 720;
+        std::uint64_t frameLimit = 0;   // 0: run until asked to exit
+        std::string screenshotFile;
     };
 
     CommandLineArgs ParseCommandLine(int argc, char* argv[]) {
@@ -243,6 +249,22 @@ namespace {
             else if (arg == "--config" && i + 1 < argc) {
                 args.configFile = argv[++i];
             }
+            else if (arg == "--frames" && i + 1 < argc) {
+                const std::string value = argv[++i];
+                try {
+                    // stoll rather than stoull: stoull accepts "-5" and wraps
+                    // it to a huge positive count.
+                    const long long frames = std::stoll(value);
+                    if (frames <= 0) throw std::out_of_range(value);
+                    args.frameLimit = static_cast<std::uint64_t>(frames);
+                } catch (const std::exception&) {
+                    std::cerr << "⚠ --frames needs a positive whole number, got: " << value << "\n";
+                    args.showHelp = true;
+                }
+            }
+            else if (arg == "--screenshot" && i + 1 < argc) {
+                args.screenshotFile = argv[++i];
+            }
             else if (arg == "--import-unity" && i + 1 < argc) {
                 args.importUnityPath = argv[++i];
             }
@@ -278,6 +300,12 @@ namespace {
                 std::cerr << "❌ Config file not found: " << args.configFile << "\n";
                 return false;
             }
+        }
+
+        if (!args.screenshotFile.empty() && args.frameLimit == 0) {
+            // Without a frame limit there is no "last frame" to capture.
+            std::cerr << "❌ --screenshot needs --frames N\n";
+            return false;
         }
 
         if (args.windowWidth < 640 || args.windowHeight < 480) {
@@ -450,10 +478,22 @@ int main(int argc, char* argv[]) {
         std::cout << "   (Press ESC to exit)\n\n";
         std::cout.flush();
 
+        engine.SetFrameLimit(args.frameLimit);
+        if (!args.screenshotFile.empty()) {
+            engine.SetExitScreenshot(args.screenshotFile);
+        }
+
         // Start the main game loop
         engine.Run();
 
         std::cout << "\n✅ Engine main loop completed successfully\n";
+
+        // A requested screenshot that was not written is a failed run: this
+        // is what an automated smoke test checks.
+        const bool screenshotMissing = !args.screenshotFile.empty() && !engine.ExitScreenshotSaved();
+        if (screenshotMissing) {
+            std::cerr << "❌ Screenshot was not saved: " << args.screenshotFile << "\n";
+        }
 
         // Cleanup
         engine.Shutdown();
@@ -461,7 +501,7 @@ int main(int argc, char* argv[]) {
 
         std::cout << "👋 Nexus Engine shutdown complete\n";
 
-        return 0;
+        return screenshotMissing ? 1 : 0;
 
     } catch (const std::exception& e) {
         std::cerr << "\n❌ FATAL ERROR: " << e.what() << "\n";

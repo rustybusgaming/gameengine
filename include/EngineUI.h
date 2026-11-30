@@ -1,6 +1,8 @@
 #pragma once
 
+#include "Platform.h"   // WindowHandle, for the native-message hook
 #include <d3d11.h>
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <vector>
@@ -59,8 +61,18 @@ public:
     ~EngineUI();
 
     // Initialization
+    //
+    // ImGui runs on its Win32 + Direct3D 11 backends on Windows and on its
+    // SDL2 + OpenGL3 backends elsewhere. The device arguments are only used
+    // on Windows; off it the window and GL context come from `engine`.
     bool Initialize(Engine* engine, ID3D11Device* device, ID3D11DeviceContext* context);
     void Shutdown();
+
+    /// Feeds a native window message to ImGui's platform backend. Matches
+    /// Platform::WindowMessageHook, and is installed through it by Engine once
+    /// Initialize() has succeeded.
+    static bool HandleNativeMessage(WindowHandle window, unsigned int message,
+                                    std::uintptr_t wParam, std::intptr_t lParam);
 
     // Main UI rendering
     void NewFrame();

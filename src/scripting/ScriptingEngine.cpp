@@ -34,6 +34,12 @@ bool ScriptingEngine::Initialize(Engine* engine) {
         return false;
 #endif
         
+        // The interpreter is running from here. This flag used to be set only
+        // after the bindings below, which go through ExecuteString - and
+        // ExecuteString refuses to run until it is set, so the bindings were
+        // rejected with two "not initialized" errors on every start.
+        initialized_ = true;
+
         // Add current directory to Python path
         AddToPath(".");
         AddToPath("python");
@@ -41,8 +47,6 @@ bool ScriptingEngine::Initialize(Engine* engine) {
         
         // Initialize Python bindings
         InitializePythonBindings();
-        
-        initialized_ = true;
         Logger::Info("Scripting engine initialized");
         return true;
         

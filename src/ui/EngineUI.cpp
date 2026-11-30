@@ -7,11 +7,19 @@
 // ImGui includes
 #include "imgui.h"
 #include "imgui_stdlib.h"
-#include "imgui_impl_win32.h"
-#include "imgui_impl_dx11.h"
+#if defined(_WIN32)
+    #include "imgui_impl_win32.h"
+    #include "imgui_impl_dx11.h"
+#else
+    #include "imgui_impl_sdl2.h"
+    #include "imgui_impl_opengl3.h"
+    #include <SDL.h>
+#endif
 
 #include <Windows.h>
 #include <chrono>
+#include <filesystem>
+#include <initializer_list>
 #include <iomanip>
 #include <sstream>
 #include <fstream>
@@ -62,22 +70,83 @@ bool EngineUI::Initialize(Engine* engine, ID3D11Device* device, ID3D11DeviceCont
         // Setup ImGui style
         ApplyTheme();
         
-        // Setup Platform/Renderer backends
-        extern HWND g_hWnd; // Assuming this is available from main window
-        if (!ImGui_ImplWin32_Init(g_hWnd)) {
-            Logger::Error("Failed to initialize ImGui Win32 backend");
+        // Setup Platform/Renderer backends.
+        //
+        // The window comes from the engine. This used to read an
+        // `extern HWND g_hWnd` that nothing in the project defined - harmless
+        // only while nothing called Initialize().
+        if (!engine_ || !engine_->GetWindow()) {
+            Logger::Error("Engine UI needs an engine with a window");
+            ImGui::DestroyContext();
+            imguiContext_ = nullptr;
             return false;
         }
-        
+
+#if defined(_WIN32)
+        if (!ImGui_ImplWin32_Init(engine_->GetWindow())) {
+            Logger::Error("Failed to initialize ImGui Win32 backend");
+            ImGui::DestroyContext();
+            imguiContext_ = nullptr;
+            return false;
+        }
+
         if (!ImGui_ImplDX11_Init(device_, context_)) {
             Logger::Error("Failed to initialize ImGui DirectX 11 backend");
+            ImGui_ImplWin32_Shutdown();
+            ImGui::DestroyContext();
+            imguiContext_ = nullptr;
             return false;
         }
-        
-        // Load fonts
-        float fontSize = theme_.fontSize;
-        io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeui.ttf", fontSize);
-        io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\consola.ttf", fontSize * 0.9f); // Console font
+#else
+        SDL_Window* window = Platform::GetSDLWindow(engine_->GetWindow());
+        GraphicsDevice* graphics = engine_->GetGraphics();
+        void* glContext = graphics ? graphics->GetNativeContext() : nullptr;
+
+        if (!window || !glContext || !ImGui_ImplSDL2_InitForOpenGL(window, glContext)) {
+            Logger::Error("Failed to initialize ImGui SDL2 backend");
+            ImGui::DestroyContext();
+            imguiContext_ = nullptr;
+            return false;
+        }
+
+        // Matches the context the platform layer requests (3.3 core).
+        if (!ImGui_ImplOpenGL3_Init("#version 330 core")) {
+            Logger::Error("Failed to initialize ImGui OpenGL3 backend");
+            ImGui_ImplSDL2_Shutdown();
+            ImGui::DestroyContext();
+            imguiContext_ = nullptr;
+            return false;
+        }
+#endif
+
+        // Load fonts. The first candidate that exists wins; with none, ImGui's
+        // built-in font. These were hard-coded Windows paths, and ImGui asserts
+        // on a font file it cannot open.
+        const float fontSize = theme_.fontSize;
+        auto addFirstExistingFont = [&io](std::initializer_list<const char*> candidates, float size) {
+            for (const char* path : candidates) {
+                std::error_code ec;
+                if (std::filesystem::exists(path, ec)) {
+                    return io.Fonts->AddFontFromFileTTF(path, size) != nullptr;
+                }
+            }
+            return false;
+        };
+
+        bool loadedUIFont = addFirstExistingFont({
+            "C:\\Windows\\Fonts\\segoeui.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/System/Library/Fonts/Supplemental/Arial.ttf",
+        }, fontSize);
+        if (!loadedUIFont) {
+            io.Fonts->AddFontDefault();
+        }
+
+        addFirstExistingFont({   // Console font; optional.
+            "C:\\Windows\\Fonts\\consola.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+            "/System/Library/Fonts/Menlo.ttc",
+        }, fontSize * 0.9f);
         
         fontsLoaded_ = true;
         initialized_ = true;
@@ -102,8 +171,13 @@ void EngineUI::Shutdown() {
     Logger::Info("Shutting down Engine UI...");
     
     if (imguiContext_) {
+#if defined(_WIN32)
         ImGui_ImplDX11_Shutdown();
         ImGui_ImplWin32_Shutdown();
+#else
+        ImGui_ImplOpenGL3_Shutdown();
+        ImGui_ImplSDL2_Shutdown();
+#endif
         ImGui::DestroyContext();
         imguiContext_ = nullptr;
     }
@@ -116,8 +190,13 @@ void EngineUI::NewFrame() {
     if (!initialized_ || !isVisible_) return;
     
     // Start the Dear ImGui frame
+#if defined(_WIN32)
     ImGui_ImplDX11_NewFrame();
     ImGui_ImplWin32_NewFrame();
+#else
+    ImGui_ImplOpenGL3_NewFrame();
+    ImGui_ImplSDL2_NewFrame();
+#endif
     ImGui::NewFrame();
     
     // Update engine status
@@ -201,16 +280,40 @@ void EngineUI::EndFrame() {
     
     // Rendering
     ImGui::Render();
+#if defined(_WIN32)
     ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
-    
-    // Update and Render additional Platform Windows
-    ImGuiIO& io = ImGui::GetIO();
-    #ifdef ImGuiConfigFlags_ViewportsEnable
-    if (io.ConfigFlags & ImGuiConfigFlags_ViewportsEnable) {
-        ImGui::UpdatePlatformWindows();
-        ImGui::RenderPlatformWindowsDefault();
+#else
+    ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+#endif
+
+    // There is no multi-viewport handling here. The #ifdef that used to guard
+    // it tested ImGuiConfigFlags_ViewportsEnable, which is an enumerator, not
+    // a macro, so it was always false - as was the matching one in
+    // Initialize(). Neither docking nor viewports has ever been enabled.
+}
+
+#if defined(_WIN32)
+// Deliberately not declared by imgui_impl_win32.h; callers declare it.
+extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
+#endif
+
+bool EngineUI::HandleNativeMessage(WindowHandle window, unsigned int message,
+                                   std::uintptr_t wParam, std::intptr_t lParam) {
+    if (ImGui::GetCurrentContext() == nullptr) {
+        return false;
     }
-    #endif
+
+#if defined(_WIN32)
+    return ImGui_ImplWin32_WndProcHandler(window, static_cast<UINT>(message),
+                                          static_cast<WPARAM>(wParam),
+                                          static_cast<LPARAM>(lParam)) != 0;
+#else
+    // SDL backend: lParam carries the SDL_Event (see Platform.h).
+    (void)window;
+    (void)message;
+    (void)wParam;
+    return ImGui_ImplSDL2_ProcessEvent(reinterpret_cast<const SDL_Event*>(lParam));
+#endif
 }
 
 void EngineUI::RenderMainMenuBar() {

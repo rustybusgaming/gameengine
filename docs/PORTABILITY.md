@@ -22,8 +22,17 @@ That is no longer the case. The split now looks like this:
 | RHI: Vulkan backend | ✅ | ✅ (needs SDL2) |
 | RHI: OpenGL backend | ✅ | ✅ (needs SDL2 + GLAD) |
 | RHI: Direct3D 9 / 10 / 11 | ✅ | ❌ Windows-only by nature |
-| Legacy D3D11 renderer, Win32 UI, DirectInput, XAudio2 | ✅ | ❌ see below |
-| `NexusEngine` executable | ✅ | ❌ depends on the legacy renderer |
+| Window | ✅ Win32 | ✅ SDL2 |
+| Renderer (`GraphicsDevice`) | ✅ Direct3D 11 | ✅ OpenGL 3.3 core |
+| On-screen text (`TextRenderer`) | ⚠️ draws nothing yet | ✅ OpenGL + `stb_easy_font` |
+| Input (`InputManager`) | ✅ Win32 | ✅ SDL2, incl. wheel and controllers |
+| Editor UI (`EngineUI`, ImGui) | ✅ Win32 + D3D11 backends | ✅ SDL2 + OpenGL3 backends |
+| Physics, AI, animation, particles | ✅ | ✅ |
+| Audio (`AudioSystem`) | ✅ XAudio2 | ❌ engine runs silent; see below |
+| Motion control (Kinect, XInput) | ✅ | ❌ not available; see below |
+| Deferred lighting (`LightingEngine`) | ✅ Direct3D 11 | ❌ renderer's built-in light instead |
+| Texture / mesh loading from files | ✅ Direct3D 11 | ❌ loads fail and are reported |
+| `NexusEngine` executable | ✅ | ✅ with SDL2 |
 
 ## The compatibility layer: `compat/win32/`
 
@@ -72,39 +81,61 @@ but never defined, so a pointer to one can be stored and passed — which is all
 the engine's headers need — while any attempt to actually *call* a Direct3D
 method off Windows is a compile error.
 
-## What is still Windows-only, and why
+## How the engine runs on each platform
 
-`src/CMakeLists.txt` lists these under `NEXUS_WINDOWS_ONLY_SOURCES`. They call
-Direct3D 11, DirectInput, XAudio2, the Kinect SDK or Win32 windowing directly —
-not through a typedef, but as real API calls — so they can only be compiled
-against the Windows SDK:
+`Engine` itself is one portable source file. It talks to its subsystems
+through the same class declarations everywhere; each platform supplies the
+implementations, selected by `src/CMakeLists.txt`:
 
-`GraphicsDevice.cpp`, `Texture.cpp`, `Shader.cpp`, `Mesh.cpp`,
-`TextRenderer.cpp`, `LightingEngine.cpp`, `AnimationSystem.cpp`,
-`ResourceManager.cpp`, `InputManager.cpp`, `AudioSystem.cpp`,
-`MotionControlSystem.cpp`, `EngineUI.cpp`, `EngineUI_Modern.cpp`,
-`GameImporterUI.cpp`.
+- **Windows** builds `NEXUS_WINDOWS_ONLY_SOURCES`: Direct3D 11, XAudio2, the
+  Kinect SDK and Win32.
+- **Linux and macOS with SDL2** build `NEXUS_PORTABLE_RUNTIME_SOURCES`: an SDL2
+  window (in `Platform.cpp`), an OpenGL 3.3 core renderer, SDL2 input, and ImGui
+  on its SDL2/OpenGL3 backends. This is the *portable runtime*, and CMake
+  reports whether it is on.
+- **Linux and macOS without SDL2** have no window to run in, so there is no
+  engine executable. `NexusEngineCoreCompileCheck` still compiles `Engine.cpp`
+  and its dependants so they cannot rot.
 
-`Engine.cpp`, `EngineErrorRecovery.cpp`, `NexusC.cpp` and `main.cpp` are in that
-same list but are a different case: they are **portable source**. Window
-creation, the window procedure and the message loop moved out of `Engine` and
-into `Platform::CreateGameWindow` / `ProcessMessages`, which is where the
-per-platform detail belongs — the window is the platform's, not the engine's.
-What still pins them to Windows is only that they *call* the Direct3D 11
-subsystems above, so they cannot be linked elsewhere yet. They are compiled on
-every platform anyway by the `NexusEngineCoreCompileCheck` target in
-`tests/CMakeLists.txt`, and simply never linked, so they cannot quietly drift
-back into Windows-only code.
+The window belongs to the platform layer, not the engine:
+`Platform::CreateGameWindow` / `ProcessMessages` own the Win32 window class and
+message loop, or the SDL window and event pump. That is what lets `Engine.cpp`
+be identical everywhere.
 
-This is the pre-RHI renderer. The cross-platform path forward is the RHI
-abstraction under `include/RHI/` and `src/rhi/`, which already has Vulkan and
-OpenGL backends. Porting the engine's runtime onto the RHI is what would make
-`NexusEngine` itself build everywhere; until then Linux and macOS build the core
-library, the tools and the tests.
+### What the portable runtime does not have
+
+Some subsystems are built on Windows-only SDKs with no portable equivalent in
+the repository. Off Windows they are `_Null` stand-ins, and the engine treats
+each one as optional — it logs why, and runs without it:
+
+| Subsystem | Why | Off Windows |
+|---|---|---|
+| `AudioSystem` | XAudio2 / X3DAudio | Engine runs silent |
+| `MotionControlSystem` | Kinect SDK, XInput | Not available |
+| `LightingEngine` | Direct3D 11 deferred pipeline | The renderer's own directional light, the same one the Direct3D primitive shader uses. `Engine` never calls past `Initialize()` on any platform. |
+| `Texture`, `Mesh` | Direct3D 11 resources | Loads fail at runtime, and `ResourceManager` reports them |
+
+The `_Null` files define only each class's lifecycle. Calling anything else —
+`AudioSystem::PlaySound`, say — off Windows is a **link error**, not a function
+that quietly does nothing, so nothing comes to depend on audio there by
+accident. `Texture` and `Mesh` are the exception, and deliberately: a load can
+always fail (a missing file), callers already handle that, so failing at
+runtime asks nothing new of them.
+
+The OpenGL renderer implements the frame, camera and primitive-drawing calls
+the engine makes. It does not provide the Direct3D resource loaders, which
+return `ID3D11Texture2D*`, or the post-processing passes; those are link errors
+too.
+
+The longer-term route to a single renderer is the RHI under `include/RHI/` and
+`src/rhi/`, which has Vulkan and OpenGL backends. Its OpenGL backend needs GLAD,
+which the repository does not actually vendor (`thirdparty/glad` holds only a
+README); the portable runtime's renderer avoids that by resolving GL entry
+points through `SDL_GL_GetProcAddress`.
 
 ## Guarding against regression
 
-Four things keep this from quietly reverting:
+Five things keep this from quietly reverting:
 
 1. **The test suite** (`ctest --test-dir build --output-on-failure`) runs on
    Windows, Linux and macOS in CI, and covers the math conventions, the ECS, the
@@ -127,17 +158,43 @@ Four things keep this from quietly reverting:
    failed to compile. The ECS-side systems in `Systems.h` are now
    `AudioUpdateSystem`, `ParticleUpdateSystem` and `AIBehaviorSystem`.
 
-4. **The engine-core compile check** builds the portable-source-but-not-yet-
-   linkable translation units described above on Linux and macOS.
+4. **The engine-core compile check** builds `Engine.cpp` and its dependants on
+   Linux and macOS builds that have no runtime to link them against.
 
-## Building on Linux
+5. **The engine smoke test** (`NexusEngineSmoke`, label `smoke`) runs the real
+   `NexusEngine` for 120 frames and saves the last one, and
+   `NexusEngineFrameCheck` then requires that frame to show the demo scene.
+   The engine exiting 0 is not enough on its own: a renderer that clears the
+   screen and draws nothing also exits 0, and the frame check is what catches
+   it. It runs wherever there is a display or `xvfb-run`; CI's Linux job uses
+   Xvfb with Mesa's software rasteriser and uploads the frame as an artifact.
+
+## Building and running on Linux
 
 ```bash
-sudo apt-get install -y build-essential cmake libsdl2-dev libvulkan-dev
+sudo apt-get install -y build-essential cmake libsdl2-dev
 cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --parallel
 ctest --test-dir build --output-on-failure
+
+./build/bin/NexusEngine
 ```
 
-Every third-party dependency is optional. A missing one disables its feature
-with a message; none of them stop the build.
+macOS is the same with `brew install cmake sdl2`. Every other third-party
+dependency is optional: a missing one disables its feature with a message and
+does not stop the build. Without SDL2 the core library, tools and tests still
+build, but there is no engine executable.
+
+### Without a display
+
+On a server or in CI there is no display to open a window on. Xvfb provides one,
+and Mesa's software rasteriser provides OpenGL:
+
+```bash
+sudo apt-get install -y xvfb libgl1-mesa-dri
+xvfb-run -a -s "-screen 0 1280x720x24" ./build/bin/NexusEngine --frames 120 --screenshot frame.png
+```
+
+`--frames N` exits after N frames, and `--screenshot FILE.png` saves the last
+one (it requires `--frames`). The process exits non-zero if a requested
+screenshot was not written, which is what the smoke test relies on.

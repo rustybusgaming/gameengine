@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <vector>
@@ -105,6 +106,20 @@ public:
     /// The engine's window, or nullptr before Initialize().
     WindowHandle GetWindow() const { return window_; }
 
+    // Unattended runs - smoke tests, benchmarks, screenshots.
+
+    /// Ends Run() after this many frames. 0, the default, runs until exit is
+    /// requested.
+    void SetFrameLimit(std::uint64_t frames) { frameLimit_ = frames; }
+
+    /// Saves the last frame Run() draws to this PNG. Only meaningful with a
+    /// frame limit, which is what defines the last frame.
+    void SetExitScreenshot(const std::string& path) { exitScreenshotPath_ = path; }
+
+    /// Whether the exit screenshot was written. False if none was requested,
+    /// Run() ended early, or the renderer could not read its back buffer.
+    bool ExitScreenshotSaved() const { return exitScreenshotSaved_; }
+
 private:
     void Update(float deltaTime);
     void Render();
@@ -153,11 +168,15 @@ private:
     // Engine state
     bool initialized_ = false;
     bool shouldExit_ = false;
-    bool recoveringFromError_ = false;
 
     /// Delta time, FPS and frame pacing. Owns what were loose members plus a
     /// function-local static inside GetFPS().
     FrameClock frameClock_{60.0f};
+
+    std::uint64_t frameLimit_ = 0;
+    std::string exitScreenshotPath_;
+    bool captureThisFrame_ = false;
+    bool exitScreenshotSaved_ = false;
 
     // Performance stats
     struct PerfStats {

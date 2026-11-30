@@ -37,8 +37,14 @@ void TextRenderer::Shutdown() {
 void TextRenderer::RenderText(const std::string& text, float x, float y, float scale, const DirectX::XMFLOAT4& color) {
     if (!initialized_) return;
     
-    // Simple text rendering - for now just log the text
-    Logger::Info("Rendering text: " + text + " at (" + std::to_string(x) + ", " + std::to_string(y) + ")");
+    // Not implemented in the Direct3D 11 backend. This used to log the string
+    // instead - three lines per frame from Engine::Render alone, roughly 180
+    // lines a second at 60 FPS - which buried every other message in the log.
+    (void)text;
+    (void)x;
+    (void)y;
+    (void)scale;
+    (void)color;
 }
 
 bool TextRenderer::CreateBitmapFont() {

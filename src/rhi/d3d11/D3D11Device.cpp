@@ -5,6 +5,13 @@
 #include "RHI/D3D11/D3D11CommandBuffer.h"
 #include "Logger.h"
 
+#ifdef NEXUS_SDL2_ENABLED
+    // The RHI hands this device an SDL window; SDL_syswm.h is how to get
+    // the HWND inside it. This used SDL without including it.
+    #include <SDL.h>
+    #include <SDL_syswm.h>
+#endif
+
 #include <Windows.h>
 
 namespace Nexus {
@@ -79,6 +86,7 @@ void D3D11Device::Shutdown() {
 }
 
 bool D3D11Device::CreateDeviceAndSwapChain(const SwapChainDesc& desc) {
+#ifdef NEXUS_SDL2_ENABLED
     // Get HWND from SDL window
     SDL_Window* window = static_cast<SDL_Window*>(desc.windowHandle);
     SDL_SysWMinfo wmInfo;
@@ -89,6 +97,11 @@ bool D3D11Device::CreateDeviceAndSwapChain(const SwapChainDesc& desc) {
     }
 
     HWND hwnd = wmInfo.info.win.window;
+#else
+    // Without SDL there is no SDL window to unwrap; the handle is the native
+    // window itself.
+    HWND hwnd = static_cast<HWND>(desc.windowHandle);
+#endif
 
     DXGI_SWAP_CHAIN_DESC swapChainDesc = {};
     swapChainDesc.BufferCount = desc.bufferCount;

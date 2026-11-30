@@ -15,32 +15,11 @@
 #include "MotionControlSystem.h"
 #include "EngineUI.h"
 #include "EngineErrorRecovery.h"
-#if defined(_WIN32)
-    #include <windowsx.h>   // GET_X_LPARAM and friends; Win32 message crackers only.
-#endif
 #include <chrono>
 #include <stdexcept>
 #include <sstream>
 
 namespace Nexus {
-
-#if defined(_WIN32)
-// Provided by ImGui's Win32 backend (thirdparty/imgui/backends). Declared here
-// rather than included so this file needs no ImGui headers.
-extern LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
-
-namespace {
-/// Gives the UI first look at native window messages. Installed only once the
-/// UI has initialised successfully - ImGui's handler must not be called before
-/// its backend exists.
-bool ForwardMessageToUI(WindowHandle window, unsigned int message,
-                        std::uintptr_t wParam, std::intptr_t lParam) {
-    return ImGui_ImplWin32_WndProcHandler(window, static_cast<UINT>(message),
-                                          static_cast<WPARAM>(wParam),
-                                          static_cast<LPARAM>(lParam)) != 0;
-}
-} // namespace
-#endif
 
 // The window class, window procedure and message loop that used to live here
 // now belong to the platform layer (Platform::CreateGameWindow and friends).
@@ -149,16 +128,22 @@ bool Engine::Initialize(const InitParams& params) {
             return false;
         }
 
-        // Fix: Use correct AudioSystem::Initialize signature (takes int parameters, not AudioDevice*)
+        // Optional. An engine should start without a sound device - a CI
+        // runner or a headless server has none - and off Windows there is no
+        // audio backend at all. This used to abort initialisation.
         if (!audioSystem_->Initialize(44100, 2, 16, AudioSystem::AudioChannelLayout::Stereo)) {
-            Logger::Error("Failed to initialize audio system");
-            return false;
+            Logger::Warning("Audio system unavailable - continuing without sound");
+            audioSystem_.reset();
         }
 
 #ifdef NEXUS_PYTHON_ENABLED
-        // Initialize scripting
-        if (!scripting_->Initialize()) {
+        // Optional. ScriptingEngine::Initialize takes the engine it scripts;
+        // this called it with no arguments, which no build with Python
+        // enabled could have compiled. A failed scripting engine was also
+        // kept and updated every frame.
+        if (!scripting_->Initialize(this)) {
             Logger::Warning("Python scripting not available");
+            scripting_.reset();
         }
 #endif
 
@@ -174,10 +159,12 @@ bool Engine::Initialize(const InitParams& params) {
             return false;
         }
 
-        // Initialize lighting engine
+        // Optional: nothing in the frame calls into the lighting engine - the
+        // renderer's primitive shader does its own lighting - so failing to
+        // build it is no reason to refuse to start.
         if (!lighting_->Initialize(graphics_->GetDevice(), graphics_->GetContext(), width_, height_)) {
-            Logger::Error("Failed to initialize lighting engine");
-            return false;
+            Logger::Warning("Lighting engine unavailable - continuing with the renderer's built-in lighting");
+            lighting_.reset();
         }
 
         // Fix: AnimationSystem::Initialize takes device and context parameters
@@ -192,9 +179,11 @@ bool Engine::Initialize(const InitParams& params) {
             return false;
         }
 
-        // Fix: MotionControlSystem::Initialize takes no parameters
+        // Optional. Previously a failure here left the uninitialised system in
+        // place and Update() kept calling into it every frame.
         if (!motionControl_->Initialize()) {
-            Logger::Warning("Motion control initialization failed - continuing without motion control");
+            Logger::Warning("Motion control unavailable - continuing without it");
+            motionControl_.reset();
         }
 
         // The remaining subsystems are optional: the engine runs without them,
@@ -211,11 +200,9 @@ bool Engine::Initialize(const InitParams& params) {
             Logger::Warning("Failed to initialize engine UI - continuing without it");
             ui_.reset();
         } else {
-#if defined(_WIN32)
             // Only now that ImGui's backend exists is it safe to route native
             // messages into it.
-            Platform::SetWindowMessageHook(&ForwardMessageToUI);
-#endif
+            Platform::SetWindowMessageHook(&EngineUI::HandleNativeMessage);
         }
 
         if (!errorRecovery_->Initialize(this)) {
@@ -223,8 +210,8 @@ bool Engine::Initialize(const InitParams& params) {
             errorRecovery_.reset();
         }
 
-        // Create physics demo
-        physics_->CreatePhysicsDemo();
+        // The physics demo scene is built by PhysicsEngine::Initialize(). This
+        // used to build it a second time here, discarding the first.
 
         Logger::Info("Engine initialized successfully");
         initialized_ = true;
@@ -291,6 +278,11 @@ void Engine::Run() {
             }
             perfStats_.updateTime = workTimer.GetElapsedTime();
 
+            // The last frame of a limited run is the one an exit screenshot
+            // captures. Render() reads this flag just before presenting.
+            captureThisFrame_ = !exitScreenshotPath_.empty() && frameLimit_ > 0 &&
+                                frameClock_.GetFrameCount() >= frameLimit_;
+
             try {
                 Render();
             } catch (const std::exception& e) {
@@ -302,6 +294,11 @@ void Engine::Run() {
             const float workSeconds = workTimer.GetElapsedTime();
             perfStats_.renderTime = workSeconds - perfStats_.updateTime;
             perfStats_.frameTime = deltaTime;
+
+            if (frameLimit_ > 0 && frameClock_.GetFrameCount() >= frameLimit_) {
+                RequestExit();
+                break;
+            }
 
             // Give the rest of the machine the remainder of the frame budget.
             const int sleepMs = frameClock_.GetSleepMilliseconds(workSeconds);
@@ -421,9 +418,12 @@ void Engine::Render() {
         // Render UI text (basic status information)
         if (textRenderer_) {
             using namespace DirectX;
-            textRenderer_->RenderText("Nexus Engine v1.0", 10.0f, 10.0f, 1.0f, XMFLOAT4(1.0f, 1.0f, 1.0f, 1.0f));
-            textRenderer_->RenderText("FPS: " + std::to_string(GetFPS()), 10.0f, 30.0f, 1.0f, XMFLOAT4(0.0f, 1.0f, 0.0f, 1.0f));
-            textRenderer_->RenderText("Objects: " + std::to_string(physics_ ? physics_->GetRenderObjects().size() : 0), 10.0f, 50.0f, 1.0f, XMFLOAT4(0.8f, 0.8f, 0.8f, 1.0f));
+            // Below the UI's main menu bar when the UI is showing, which
+            // otherwise covers the first line.
+            const float top = (ui_ && ui_->IsVisible()) ? 32.0f : 10.0f;
+            textRenderer_->RenderText("Nexus Engine v1.0", 10.0f, top, 1.0f, XMFLOAT4(1.0f, 1.0f, 1.0f, 1.0f));
+            textRenderer_->RenderText("FPS: " + std::to_string(GetFPS()), 10.0f, top + 20.0f, 1.0f, XMFLOAT4(0.0f, 1.0f, 0.0f, 1.0f));
+            textRenderer_->RenderText("Objects: " + std::to_string(physics_ ? physics_->GetRenderObjects().size() : 0), 10.0f, top + 40.0f, 1.0f, XMFLOAT4(0.8f, 0.8f, 0.8f, 1.0f));
         }
     }
     
@@ -435,6 +435,14 @@ void Engine::Render() {
     }
 
     graphics_->EndFrame();
+
+    // After the last draw and before the swap: Present() hands the back
+    // buffer away, and with it the frame.
+    if (captureThisFrame_) {
+        exitScreenshotSaved_ = graphics_->SaveScreenshot(exitScreenshotPath_);
+        captureThisFrame_ = false;
+    }
+
     graphics_->Present();
 }
 
@@ -449,10 +457,8 @@ void Engine::Shutdown() {
 
     shouldExit_ = true;
 
-#if defined(_WIN32)
     // Stop routing messages into ImGui before its backend is torn down.
     Platform::SetWindowMessageHook(nullptr);
-#endif
 
     // Shutdown subsystems in reverse order
     errorRecovery_.reset();

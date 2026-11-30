@@ -6,42 +6,56 @@ set(NEXUS_LIB_SOURCES)
 set(NEXUS_EXCLUDED_SOURCES)
 
 # ---------------------------------------------------------------------------
-# Legacy Direct3D 11 / Win32 runtime layer
+# Direct3D 11 / Win32 runtime layer (Windows only)
 #
-# These translation units call Direct3D 11, DirectInput, XAudio2, the Kinect
-# SDK or the Win32 windowing API directly - not merely through a typedef, but
-# as real API calls - so they can only be compiled against the Windows SDK.
-# The engine's headers are portable (see compat/win32), and the newer RHI
-# backends under src/rhi/ are the cross-platform path forward; this list is
-# what is left of the pre-RHI renderer.
-#
-# Everything not listed here builds on every platform, which is what lets the
-# core library and its tests run in CI on Linux.
+# These translation units call Direct3D 11, XAudio2, the Kinect SDK or the
+# Win32 API directly - as real API calls, not just through a typedef - so they
+# can only be compiled against the Windows SDK.
 # ---------------------------------------------------------------------------
-#
-# The first three are a different case from the rest: they are portable source
-# and are compiled on every platform by tests/CMakeLists.txt
-# (NexusEngineCoreCompileCheck). They are excluded from NexusCore here only
-# because they *call* the Direct3D 11 subsystems below, so they cannot be
-# linked until those are ported.
 set(NEXUS_WINDOWS_ONLY_SOURCES
-    core/Engine.cpp                 # calls the D3D11 subsystems; compiles anywhere
-    core/EngineErrorRecovery.cpp    # depends on Engine
-    api/NexusC.cpp                  # C API over Engine
     graphics/GraphicsDevice.cpp     # Direct3D 11 device and swap chain
     graphics/Texture.cpp            # Direct3D 11 textures
     graphics/Shader.cpp             # Direct3D 11 shaders / D3DCompile
     graphics/Mesh.cpp               # Direct3D 11 vertex and index buffers
-    graphics/TextRenderer.cpp       # Direct3D 11 glyph atlas
+    graphics/TextRenderer.cpp       # Direct3D 11 text (draws nothing yet)
     graphics/LightingEngine.cpp     # Direct3D 11 render targets
-    graphics/AnimationSystem.cpp    # Direct3D 11 skinning buffers
-    utils/ResourceManager.cpp       # creates Direct3D 11 resources
-    input/InputManager.cpp          # DirectInput 8
+    input/InputManager.cpp          # Win32 GetAsyncKeyState / cursor APIs
     audio/AudioSystem.cpp           # XAudio2 / X3DAudio
     motion/MotionControlSystem.cpp  # Kinect SDK and XInput
-    ui/EngineUI.cpp                 # ImGui Win32 + DX11 backends
     ui/EngineUI_Modern.cpp          # ImGui Win32 + DX11 backends
     ui/GameImporterUI.cpp           # depends on the ImGui UI layer
+)
+
+# ---------------------------------------------------------------------------
+# Portable runtime (everywhere else, when NEXUS_PORTABLE_RUNTIME is on)
+#
+# The non-Windows implementations of the classes above that the engine needs
+# at runtime: an SDL2 window (in Platform.cpp), an OpenGL 3.3 renderer, SDL
+# input, and honest "unavailable here" stand-ins (_Null) for the subsystems
+# built on Windows-only SDKs. Each _Null file defines only its class's
+# lifecycle, so any further use off Windows is a link error, not silence.
+# ---------------------------------------------------------------------------
+set(NEXUS_PORTABLE_RUNTIME_SOURCES
+    graphics/GraphicsDevice_OpenGL.cpp
+    graphics/OpenGLFunctions.cpp
+    graphics/TextRenderer_OpenGL.cpp
+    input/InputManager_SDL.cpp
+    audio/AudioSystem_Null.cpp
+    motion/MotionControlSystem_Null.cpp
+    graphics/LightingEngine_Null.cpp
+    graphics/Texture_Null.cpp       # loads fail at runtime; see the file
+    graphics/Mesh_Null.cpp
+)
+
+# Portable source that can only be *linked* once one of the two runtimes above
+# is present, because it calls into it. Built on Windows always, and elsewhere
+# with the portable runtime. Without either, tests/CMakeLists.txt still
+# compiles them (NexusEngineCoreCompileCheck) so they cannot drift.
+set(NEXUS_RUNTIME_DEPENDENT_SOURCES
+    core/Engine.cpp
+    core/EngineErrorRecovery.cpp
+    api/NexusC.cpp
+    ui/EngineUI.cpp                 # ImGui with per-platform backends
 )
 
 # Sources that call directly into a graphics API only build where that API's
@@ -69,6 +83,12 @@ foreach(source_file IN LISTS ALL_CPP_FILES)
     elseif(NOT WIN32 AND source_name MATCHES "_dx(9|10|11)\\.cpp$")
         set(exclude_source TRUE)
     elseif(NOT WIN32 AND source_rel IN_LIST NEXUS_WINDOWS_ONLY_SOURCES)
+        set(exclude_source TRUE)
+    elseif(source_rel IN_LIST NEXUS_PORTABLE_RUNTIME_SOURCES AND (WIN32 OR NOT NEXUS_PORTABLE_RUNTIME))
+        # Windows has the Direct3D implementations of these classes; without
+        # SDL2 there is no runtime to build them on.
+        set(exclude_source TRUE)
+    elseif(source_rel IN_LIST NEXUS_RUNTIME_DEPENDENT_SOURCES AND NOT WIN32 AND NOT NEXUS_PORTABLE_RUNTIME)
         set(exclude_source TRUE)
     elseif(NOT NEXUS_VULKAN_ENABLED AND source_rel MATCHES "^rhi/vulkan/")
         set(exclude_source TRUE)
@@ -139,9 +159,8 @@ if(TARGET NexusImGui)
     target_link_libraries(NexusCore PUBLIC NexusImGui)
 endif()
 
-if(SDL2_FOUND)
-    target_include_directories(NexusCore PUBLIC ${SDL2_INCLUDE_DIR})
-    target_link_libraries(NexusCore PUBLIC ${SDL2_LIBRARIES})
+if(TARGET Nexus::SDL2)
+    target_link_libraries(NexusCore PUBLIC Nexus::SDL2)
 endif()
 
 if(NEXUS_VULKAN_ENABLED)
@@ -238,12 +257,12 @@ set_target_properties(NexusCore PROPERTIES
     CXX_EXTENSIONS OFF
 )
 
-# The engine executable drives the legacy Direct3D 11 runtime listed above, so
-# it can only be linked where that layer was compiled. Declaring the target
-# anyway would produce a confusing wall of undefined symbols; skipping it with
-# an explicit message keeps the failure legible.
+# The engine executable needs a runtime to drive: Direct3D 11 on Windows, or
+# the portable runtime elsewhere. Without one, declaring the target would
+# produce a wall of undefined symbols; skipping it with a message keeps the
+# reason legible.
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/main.cpp")
-    if(WIN32)
+    if(WIN32 OR NEXUS_PORTABLE_RUNTIME)
         add_executable(NexusEngine main.cpp)
         target_link_libraries(NexusEngine PRIVATE NexusCore)
         set_target_properties(NexusEngine PROPERTIES
@@ -251,8 +270,8 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/main.cpp")
         )
         message(STATUS "Created NexusEngine executable")
     else()
-        message(STATUS "NexusEngine executable skipped: requires the Direct3D 11 runtime layer")
-        message(STATUS "  NexusCore, the tools and the tests still build on this platform")
+        message(STATUS "NexusEngine executable skipped: needs SDL2 on this platform")
+        message(STATUS "  NexusCore, the tools and the tests still build without it")
     endif()
 endif()
 

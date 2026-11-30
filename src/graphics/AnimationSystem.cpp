@@ -25,11 +25,10 @@ AnimationSystem::~AnimationSystem() {
 }
 
 bool AnimationSystem::Initialize(ID3D11Device* device, ID3D11DeviceContext* context) {
-    if (!device || !context) {
-        Logger::Error("AnimationSystem::Initialize - Invalid device or context");
-        return false;
-    }
-    
+    // Animation is evaluated on the CPU; the device is stored for GPU
+    // skinning but nothing reads it yet. Rejecting a null device made the
+    // engine refuse to start on any renderer that is not Direct3D 11.
+    (void)context;
     device_ = device;
     
     Logger::Info("AnimationSystem initialized successfully");
