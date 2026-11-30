@@ -6,6 +6,7 @@
 #include <sstream>
 #include <regex>
 #include <chrono>
+#include <algorithm>   // std::find & co.; was only included transitively
 
 namespace fs = std::filesystem;
 

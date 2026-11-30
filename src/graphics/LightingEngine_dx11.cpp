@@ -1,6 +1,7 @@
 #include "LightingEngine.h"
 #include "Logger.h"
 #include <cmath>
+#include <algorithm>   // std::find & co.; was only included transitively
 
 namespace Nexus {
 

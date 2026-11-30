@@ -22,7 +22,6 @@ set(NEXUS_WINDOWS_ONLY_SOURCES
     input/InputManager.cpp          # Win32 GetAsyncKeyState / cursor APIs
     audio/AudioSystem.cpp           # XAudio2 / X3DAudio
     motion/MotionControlSystem.cpp  # Kinect SDK and XInput
-    ui/EngineUI_Modern.cpp          # ImGui Win32 + DX11 backends
     ui/GameImporterUI.cpp           # depends on the ImGui UI layer
 )
 
@@ -73,6 +72,13 @@ foreach(source_file IN LISTS ALL_CPP_FILES)
         set(exclude_source TRUE)
     elseif(source_name MATCHES "(_backup|_clean|_fixed|_stub)\\.cpp$")
         # Superseded variants kept only for reference.
+        set(exclude_source TRUE)
+    elseif(source_rel STREQUAL "ui/EngineUI_Modern.cpp")
+        # A second, partial implementation of EngineUI (10 functions, 8 of
+        # them also defined by ui/EngineUI.cpp), written for Win32/Direct3D 11
+        # only. It was harmless while nothing linked the UI; once Engine
+        # initialised it, the two collided at link time. EngineUI.cpp is the
+        # complete one and the one that runs on every platform.
         set(exclude_source TRUE)
     elseif(source_dir STREQUAL "${CMAKE_CURRENT_SOURCE_DIR}/tools")
         # Tool sources belong to their own executables.
@@ -236,6 +242,7 @@ if(WIN32)
         PUBLIC
             d3d11.lib dxgi.lib d3dcompiler.lib
             dinput8.lib dxguid.lib dsound.lib winmm.lib
+            xaudio2.lib       # X3DAudioInitialize (XAudio2Create is inline in the SDK header)
             user32.lib gdi32.lib shell32.lib ole32.lib oleaut32.lib
             uuid.lib comdlg32.lib advapi32.lib psapi.lib pdh.lib
             comctl32.lib kernel32.lib ws2_32.lib setupapi.lib version.lib

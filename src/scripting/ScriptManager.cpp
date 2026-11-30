@@ -5,6 +5,7 @@
 #include "Logger.h"
 #include <filesystem>
 #include <fstream>
+#include <algorithm>   // std::find & co.; was only included transitively
 
 namespace Nexus {
 

@@ -24,6 +24,13 @@
 #include <sstream>
 #include <fstream>
 
+#if defined(_WIN32)
+// Deliberately not declared by imgui_impl_win32.h; callers declare it. It is a
+// global function, so this must sit outside namespace Nexus - inside, it would
+// declare a Nexus::ImGui_ImplWin32_WndProcHandler that nothing defines.
+extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
+#endif
+
 namespace Nexus {
 
 EngineUI::EngineUI()
@@ -291,11 +298,6 @@ void EngineUI::EndFrame() {
     // a macro, so it was always false - as was the matching one in
     // Initialize(). Neither docking nor viewports has ever been enabled.
 }
-
-#if defined(_WIN32)
-// Deliberately not declared by imgui_impl_win32.h; callers declare it.
-extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
-#endif
 
 bool EngineUI::HandleNativeMessage(WindowHandle window, unsigned int message,
                                    std::uintptr_t wParam, std::intptr_t lParam) {

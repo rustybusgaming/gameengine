@@ -3,6 +3,7 @@
 #include "ECS.h"
 #include <DirectXMath.h>
 #include <string>
+#include <algorithm>   // std::find & co.; was only included transitively
 
 namespace Nexus {
 
